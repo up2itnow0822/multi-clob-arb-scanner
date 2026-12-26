@@ -156,17 +156,18 @@ This scanner identifies **theoretical** arbitrage opportunities. Real execution 
 
 ---
 
-## ArbPulse Managed Spread Feed & Plans
+## ArbPulse Feed
 
-Strictly read-only market data SaaS (zero trade execution, zero custodial wallets):
+The self-hosted, read-only scanner (`arb_scanner.py`) produces opportunities that
+`arbpulse_feed.py` can serialize as CSV or format as webhook payloads. CSV exports
+prefix formula-like text cells with an apostrophe so spreadsheet apps treat them
+as text.
 
-| Tier | Price | Includes |
-|---|---|---|
-| **Community (OSS)** | `$0/mo` | Self-hosted read-only scanner (`arb_scanner.py`), CSV/webhook formatter (`arbpulse_feed.py`), delayed Discord snapshots |
-| **Pro Alerts** | `$49/mo` | Real-time cross-CLOB spread alerts (Discord/Telegram/Webhook), liquidity depth filter, 90-day spread history |
-| **Quant API** | `$149/mo` | Low-latency JSON/WebSocket feed + historical CSV exports for backtesting (strictly read-only data) |
+The self-hosted scanner is free. Hosted Pro Alerts and Quant API plans are proposed.
+Checkout and subscriptions are disabled. Privacy and terms for the proposed hosted
+service are pending. The scanner never places trades or holds customer funds.
 
-Full details, Terms, Privacy, and self-serve cancellation: [ArbPulse Product Page](https://up2itnow0822.github.io/multi-clob-arb-scanner/) · [GitHub Issues](https://github.com/up2itnow0822/multi-clob-arb-scanner/issues) (non-custodial Stripe Billing; cancel online anytime).
+Report scanner issues on [GitHub](https://github.com/up2itnow0822/multi-clob-arb-scanner/issues).
 
 ---
 

@@ -24,29 +24,42 @@ CSV_COLUMNS = [
 ]
 
 
-def _field(item: Any, key: str, default: Any = "") -> Any:
-    if isinstance(item, dict):
-        return item.get(key, default)
-    return getattr(item, key, default)
+_MISSING = object()
+
+
+def _field(item: Any, *keys: str, default: Any = None) -> Any:
+    for key in keys:
+        value = item.get(key, _MISSING) if isinstance(item, dict) else getattr(item, key, _MISSING)
+        if value is not _MISSING:
+            return value
+    return default
+
+
+def _feed_row(item: Any, *, default_event: str | None = None) -> dict[str, Any]:
+    return {
+        "event": _field(item, "event", "title", "event_title", default=default_event),
+        "pm_yes": _field(item, "pm_yes", "polymarket_yes", "poly_yes"),
+        "kl_yes": _field(item, "kl_yes", "kalshi_yes"),
+        "gross_spread_pct": _field(item, "gross_spread_pct", "spread_pct"),
+        "net_spread_pct": _field(item, "net_spread_pct", "profit_pct", "net_profit_pct"),
+        "two_leg_cost": _field(item, "two_leg_cost", "cost", "cost_per_unit"),
+        "strategy": _field(item, "strategy", default="read-only-snapshot"),
+    }
+
+
+def _csv_cell(value: Any) -> Any:
+    if isinstance(value, str) and value.lstrip(" ").startswith(("=", "+", "-", "@", "\t", "\r", "\n")):
+        return "'" + value
+    return value
 
 
 def format_opportunities_csv(opportunities: Iterable[Any]) -> str:
-    """Serialize read-only spread opportunities to RFC 4180 CSV."""
-    buf = io.StringIO()
-    writer = csv.DictWriter(buf, fieldnames=CSV_COLUMNS, lineterminator="\n")
+    """Serialize read-only spread opportunities to RFC 4180 CSV with formula escaping."""
+    buf = io.StringIO(newline="")
+    writer = csv.DictWriter(buf, fieldnames=CSV_COLUMNS)
     writer.writeheader()
     for opp in opportunities:
-        writer.writerow(
-            {
-                "event": _field(opp, "event", _field(opp, "title", "")),
-                "pm_yes": _field(opp, "pm_yes", _field(opp, "polymarket_yes", "")),
-                "kl_yes": _field(opp, "kl_yes", _field(opp, "kalshi_yes", "")),
-                "gross_spread_pct": _field(opp, "gross_spread_pct", _field(opp, "spread_pct", "")),
-                "net_spread_pct": _field(opp, "net_spread_pct", _field(opp, "profit_pct", "")),
-                "two_leg_cost": _field(opp, "two_leg_cost", _field(opp, "cost", "")),
-                "strategy": _field(opp, "strategy", "read-only-snapshot"),
-            }
-        )
+        writer.writerow({key: _csv_cell(value) for key, value in _feed_row(opp).items()})
     return buf.getvalue()
 
 
@@ -59,16 +72,17 @@ def format_webhook_payload(
     """Build a strictly read-only JSON payload suitable for Discord/Telegram/Slack webhooks."""
     filtered: list[dict[str, Any]] = []
     for opp in opportunities:
-        net = float(_field(opp, "net_spread_pct", _field(opp, "profit_pct", 0.0)) or 0.0)
+        row = _feed_row(opp, default_event="Unknown")
+        net = float(row["net_spread_pct"] or 0.0)
         if net < min_net_spread_pct:
             continue
         filtered.append(
             {
-                "event": str(_field(opp, "event", _field(opp, "title", "Unknown")))[:120],
-                "pm_yes": _field(opp, "pm_yes", _field(opp, "polymarket_yes", None)),
-                "kl_yes": _field(opp, "kl_yes", _field(opp, "kalshi_yes", None)),
+                "event": str(row["event"])[:120],
+                "pm_yes": row["pm_yes"],
+                "kl_yes": row["kl_yes"],
                 "net_spread_pct": round(net, 4),
-                "two_leg_cost": _field(opp, "two_leg_cost", _field(opp, "cost", None)),
+                "two_leg_cost": row["two_leg_cost"],
             }
         )
         if len(filtered) >= max_items:

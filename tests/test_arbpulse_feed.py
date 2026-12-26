@@ -1,3 +1,10 @@
+import csv
+import io
+from dataclasses import asdict
+
+import pytest
+
+from arb_scanner import ArbOpportunity, MarketPrice, find_arb_opportunities
 from arbpulse_feed import DISCLAIMER, format_opportunities_csv, format_webhook_payload
 
 
@@ -29,3 +36,61 @@ def test_webhook_payload_filters_and_includes_disclaimer():
     assert payload["disclaimer"] == DISCLAIMER
     assert payload["count"] == 1
     assert payload["opportunities"][0]["event"] == "High spread"
+
+
+def test_scanner_opportunities_flow_into_csv_and_webhook():
+    title = "Bitcoin above 100k in December?"
+    poly = MarketPrice("polymarket", "btc-dec", title, 0.40, 0.62, 5000.0)
+    kalshi = MarketPrice("kalshi", "KXBTC-DEC", title, 0.55, 0.48, 5000.0)
+    [opportunity] = find_arb_opportunities([poly], [kalshi])
+    assert isinstance(opportunity, ArbOpportunity)
+
+    expected_csv = {
+        "event": title,
+        "pm_yes": "0.4",
+        "kl_yes": "0.55",
+        "gross_spread_pct": "15.0",
+        "net_spread_pct": "13.36",
+        "two_leg_cost": "0.88",
+        "strategy": "BUY PM YES + KL NO",
+    }
+    # The scanner's JSON output uses the same fields as the dataclass.
+    for item in (opportunity, asdict(opportunity)):
+        exported = format_opportunities_csv([item])
+        assert list(csv.DictReader(io.StringIO(exported, newline=""))) == [expected_csv]
+
+        payload = format_webhook_payload([item], min_net_spread_pct=13.0)
+        assert payload["count"] == 1
+        assert payload["opportunities"] == [{
+            "event": title,
+            "pm_yes": 0.4,
+            "kl_yes": 0.55,
+            "net_spread_pct": 13.36,
+            "two_leg_cost": 0.88,
+        }]
+        assert format_webhook_payload([item], min_net_spread_pct=14.0)["count"] == 0
+
+
+@pytest.mark.parametrize("title", [
+    '=HYPERLINK("https://example.invalid","example")',
+    "+text",
+    "-text",
+    "@text",
+    "\ttext",
+    "\rtext",
+    "\ntext",
+    "  =text",
+])
+def test_csv_neutralizes_formula_prefixes_in_text_cells(title):
+    [row] = csv.DictReader(io.StringIO(format_opportunities_csv([
+        {"title": title, "profit_pct": -2.5, "strategy": title}
+    ]), newline=""))
+    assert row["event"] == "'" + title
+    assert row["strategy"] == "'" + title
+    assert row["net_spread_pct"] == "-2.5"
+
+
+def test_csv_preserves_embedded_carriage_return_in_one_cell():
+    exported = format_opportunities_csv([{"event": "First line\rSecond line"}])
+    [row] = csv.DictReader(io.StringIO(exported, newline=""))
+    assert row["event"] == "First line\rSecond line"
