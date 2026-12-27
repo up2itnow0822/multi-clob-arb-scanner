@@ -22,7 +22,7 @@ keywords:
   - "ukraine"
   - "ai"
 
-# Minimum absolute YES-price spread (in %) to flag as an opportunity
+# Minimum absolute YES-price spread (in %), or NO-price spread if the Kalshi YES ask is unavailable
 # Lower = more results (including noise); higher = only strong signals
 # Default: 3.0  |  Recommended range: 2.0 – 10.0
 min_spread_pct: 3.0

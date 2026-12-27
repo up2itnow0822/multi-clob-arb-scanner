@@ -1,11 +1,11 @@
-# Multi-CLOB Arb Scanner
+# ArbPulse — Multi-CLOB Prediction Spread Scanner
 
 [![Discord](https://img.shields.io/discord/1475549260140253194?label=Community&logo=discord&color=5865F2)](https://discord.gg/958AACqf7Y)
 
-
-> **Independent multi-CLOB arbitrage scanner for prediction markets.**
-> Works with Polymarket today. Add your Kalshi API key to unlock full cross-CLOB scanning.
-> Built after Polymarket acquired Dome — because the community deserves neutral infrastructure.
+> **Independent, strictly read-only multi-CLOB spread scanner for prediction markets (Polymarket + Kalshi).**
+> Built after Polymarket acquired Dome — neutral read-only market-data infrastructure with zero order execution and zero wallet custody.
+>
+> **Disclaimer:** Informational software / paper-simulation tool only — not investment, trading, legal, or tax advice; no guaranteed profits.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://python.org)
@@ -28,10 +28,12 @@ control. No middlemen. No vendor lock-in. Add your own keys, run your own scans.
 
 Scans for **pricing divergences** between prediction market platforms on the same underlying event.
 
-**The arb logic:**
-- If Polymarket says "Biden wins: 55¢" and Kalshi says "Biden wins: 45¢"
-- Buy YES on Kalshi (45¢) + NO on Polymarket (45¢) = 90¢ total cost
-- Either outcome pays $1.00 → **guaranteed 10¢ profit per $1 invested**
+**The spread math (illustrative theoretical example before fees/slippage):**
+- Suppose Polymarket quotes YES at 55¢ / NO at 45¢ and Kalshi quotes YES at 45¢ / NO at 55¢ on the same event.
+- Combined two-leg theoretical cost (Kalshi YES 45¢ + Polymarket NO 45¢) = 90¢ before platform fees, slippage, liquidity depth, and settlement timing risk.
+- The scanner estimates taker fees by applying `poly_fee_pct` and `kalshi_fee_pct` to the respective leg prices. It reports net return as profit divided by the combined cost including estimated fees and only emits positive modeled returns.
+- Kalshi discovery follows open-market pages until it reaches the configured match limit or runs out of pages. An unavailable ask rules out the strategy that needs it. The spread compares the YES prices when both are available and the NO prices otherwise. An unavailable Kalshi YES ask appears as `null` in JSON.
+- The scanner enforces a **strictly read-only HTTP guard** and allows only `GET` and `HEAD` requests.
 
 ```
 MULTI-CLOB ARB SCANNER  |  Polymarket + Kalshi  |  v1.0.0
@@ -147,12 +149,27 @@ or a manual mapping table would all increase accuracy.
 This scanner identifies **theoretical** arbitrage opportunities. Real execution requires:
 
 - **Speed:** Both sides must be placed simultaneously before prices move
-- **Fees:** Polymarket charges ~2% taker fee; Kalshi ~7% (varies by market)
+- **Fees** vary by venue and market. The configured percentages are estimates.
 - **Liquidity:** Quoted prices may not be available at the size you want
 - **Transfer friction:** Cross-platform deposits/withdrawals take time (and may close the window)
 - **Matching accuracy:** The keyword heuristic may false-match unrelated events
 
-**Always verify manually before trading.**
+**Always verify manually. Informational software / paper-simulation tool only — not investment, trading, legal, or tax advice; no guaranteed profits.**
+
+---
+
+## ArbPulse Feed
+
+The self-hosted, read-only scanner (`arb_scanner.py`) produces opportunities that
+`arbpulse_feed.py` can serialize as CSV or format as webhook payloads. CSV exports
+prefix formula-like text cells with an apostrophe so spreadsheet apps treat them
+as text.
+
+The self-hosted scanner is free. Hosted Pro Alerts and Quant API plans are proposed.
+Checkout and subscriptions are disabled. Privacy and terms for the proposed hosted
+service are pending. The scanner never places trades or holds customer funds.
+
+Report scanner issues on [GitHub](https://github.com/up2itnow0822/multi-clob-arb-scanner/issues).
 
 ---
 
@@ -167,15 +184,14 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to:
 
 ## Roadmap
 
-- [ ] Kalshi RSA auth implementation (scaffolded — help wanted!)
+- [x] Kalshi Trade API v2 public discovery + optional RSA-PSS signing (`v1.1.0`)
+- [x] Read-only HTTP guard, secret redaction & honest two-leg fee-adjusted math (`v1.1.0`)
+- [x] CSV export & read-only Discord/Telegram/Webhook alert formatter (`arbpulse_feed.py`)
 - [ ] WebSocket real-time spread monitoring
 - [ ] Novig integration (CFTC-licensed, API coming)
 - [ ] Manifold Markets integration (open API)
 - [ ] Persistent opportunity logging (SQLite)
-- [ ] Telegram / Discord alerting on spread detection
-- [ ] Auto-execution via [Agent Wallet SDK](https://github.com/up2itnow0822/agent-wallet-sdk)
 - [ ] Embedding-based market matching (OpenAI / local model)
-- [ ] Fee-adjusted profit calculations
 
 ---
 
