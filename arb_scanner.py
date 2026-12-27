@@ -118,8 +118,8 @@ class MarketPrice:
     platform: str
     event_slug: str
     event_title: str
-    yes_price: float   # strictly (0.0, 1.0)
-    no_price: float    # strictly (0.0, 1.0)
+    yes_price: Optional[float]   # strictly (0.0, 1.0) when available
+    no_price: Optional[float]    # strictly (0.0, 1.0) when available
     volume: float      # total traded volume in USD
 
 
@@ -134,11 +134,11 @@ class ArbOpportunity:
     kalshi_ticker: str
     strategy: str              # e.g. "BUY PM YES + KL NO" or "BUY KL YES + PM NO"
     poly_yes: float
-    kalshi_yes: float
+    kalshi_yes: Optional[float]
     spread_pct: float
     cost_per_unit: float       # Actual combined YES + NO cost (pre-fee)
     implied_profit_pct: float  # Gross (1 - cost) / cost * 100
-    net_profit_pct: float      # Fee-adjusted net profit %
+    net_profit_pct: float      # (1 - fee-inclusive cost) / fee-inclusive cost * 100
 
 
 # ---------------------------------------------------------------------------
@@ -211,6 +211,14 @@ class PolymarketClient:
 # ---------------------------------------------------------------------------
 # Kalshi Client (Read-Only Trade API v2 + Optional RSA-PSS Auth)
 # ---------------------------------------------------------------------------
+
+def _kalshi_ask(market: dict[str, Any], side: str) -> Optional[float]:
+    dollar_field = f"{side}_ask_dollars"
+    if dollar_field in market:
+        return parse_valid_probability(market[dollar_field])
+    cents = parse_non_negative_float(market.get(f"{side}_ask"))
+    return parse_valid_probability(cents / 100.0)
+
 
 class KalshiClient:
     """
@@ -289,56 +297,58 @@ class KalshiClient:
     def fetch_markets(self, keyword: str, limit: int = 50) -> list[MarketPrice]:
         """Query Kalshi Trade API v2 for open markets and filter by keyword."""
         try:
+            limit = int(limit)
+            if limit <= 0:
+                return []
+
             path = "/trade-api/v2/markets"
             params = {
                 "status": "open",
-                "limit": max(1, min(int(limit) * 2, 200)),
+                "limit": min(limit * 2, 200),
             }
-            headers = self._sign_headers("GET", path)
-            r = self.session.get(
-                f"{self.base_url}/markets",
-                params=params,
-                headers=headers,
-                timeout=self.timeout,
-            )
-            r.raise_for_status()
-            data = r.json()
-            markets = data.get("markets", []) if isinstance(data, dict) else []
-
             kw_tokens = set(_TOKEN_WORD_RE.findall(str(keyword).lower()))
             results: list[MarketPrice] = []
-            for m in markets:
-                if not isinstance(m, dict):
-                    continue
-                title = sanitize_text(m.get("title") or m.get("subtitle") or "Unknown", max_len=120)
-                if kw_tokens:
-                    t_tokens = set(_TOKEN_WORD_RE.findall(title.lower()))
-                    if not (kw_tokens & t_tokens):
+            seen_cursors: set[str] = set()
+            while True:
+                response = self.session.get(
+                    f"{self.base_url}/markets",
+                    params=params,
+                    headers=self._sign_headers("GET", path),
+                    timeout=self.timeout,
+                )
+                response.raise_for_status()
+                data = response.json()
+                if not isinstance(data, dict):
+                    break
+
+                for market in data.get("markets", []):
+                    if not isinstance(market, dict):
+                        continue
+                    title = sanitize_text(market.get("title") or market.get("subtitle") or "Unknown", max_len=120)
+                    if kw_tokens and kw_tokens.isdisjoint(_TOKEN_WORD_RE.findall(title.lower())):
                         continue
 
-                # Prefer executable ask prices when present; fall back to bid/last in cents (0-100)
-                raw_yes = m.get("yes_ask") if m.get("yes_ask") not in (None, 0) else m.get("yes_bid")
-                raw_no = m.get("no_ask") if m.get("no_ask") not in (None, 0) else m.get("no_bid")
-                if raw_yes is None or raw_no is None:
-                    continue
+                    yes_price = _kalshi_ask(market, "yes")
+                    no_price = _kalshi_ask(market, "no")
+                    if yes_price is None and no_price is None:
+                        continue
 
-                yes_val = float(raw_yes) / 100.0 if float(raw_yes) > 1.0 else float(raw_yes)
-                no_val = float(raw_no) / 100.0 if float(raw_no) > 1.0 else float(raw_no)
-                yes_price = parse_valid_probability(yes_val)
-                no_price = parse_valid_probability(no_val)
-                if yes_price is None or no_price is None:
-                    continue
+                    results.append(MarketPrice(
+                        platform="kalshi",
+                        event_slug=sanitize_text(market.get("ticker", ""), max_len=80),
+                        event_title=title,
+                        yes_price=yes_price,
+                        no_price=no_price,
+                        volume=parse_non_negative_float(market.get("volume", 0)),
+                    ))
+                    if len(results) >= limit:
+                        return results
 
-                results.append(MarketPrice(
-                    platform="kalshi",
-                    event_slug=sanitize_text(m.get("ticker", ""), max_len=80),
-                    event_title=title,
-                    yes_price=yes_price,
-                    no_price=no_price,
-                    volume=parse_non_negative_float(m.get("volume", 0)),
-                ))
-                if len(results) >= limit:
+                cursor = data.get("cursor")
+                if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
                     break
+                seen_cursors.add(cursor)
+                params = {**params, "cursor": cursor}
 
             return results
 
@@ -379,14 +389,28 @@ def find_arb_opportunities(
     """
     opportunities: list[ArbOpportunity] = []
     seen_pairs: set[tuple[str, str]] = set()
+    if not math.isfinite(poly_fee_pct) or not math.isfinite(kalshi_fee_pct):
+        return []
+    poly_fee_rate = max(0.0, poly_fee_pct) / 100.0
+    kalshi_fee_rate = max(0.0, kalshi_fee_pct) / 100.0
 
     for pm in poly_markets:
-        if parse_valid_probability(pm.yes_price) is None or parse_valid_probability(pm.no_price) is None:
+        pm_yes = parse_valid_probability(pm.yes_price)
+        pm_no = parse_valid_probability(pm.no_price)
+        if pm_yes is None or pm_no is None:
             continue
         pm_words = _title_tokens(pm.event_title)
 
         for km in kalshi_markets:
-            if parse_valid_probability(km.yes_price) is None or parse_valid_probability(km.no_price) is None:
+            kl_yes = parse_valid_probability(km.yes_price)
+            kl_no = parse_valid_probability(km.no_price)
+            if kl_yes is not None:
+                spread = abs(pm_yes - kl_yes) * 100.0
+            elif kl_no is not None:
+                spread = abs(pm_no - kl_no) * 100.0
+            else:
+                continue
+            if spread < min_spread_pct:
                 continue
             pair_key = (pm.event_slug or pm.event_title, km.event_slug or km.event_title)
             if pair_key in seen_pairs:
@@ -396,28 +420,26 @@ def find_arb_opportunities(
             if len(pm_words & km_words) < min_word_overlap:
                 continue
 
-            spread = abs(pm.yes_price - km.yes_price) * 100.0
-            if not math.isfinite(spread) or spread < min_spread_pct:
+            priced_strategies: list[tuple[float, float, str]] = []
+            for pm_price, kl_price, strategy in (
+                (pm_yes, kl_no, "BUY PM YES + KL NO"),
+                (pm_no, kl_yes, "BUY KL YES + PM NO"),
+            ):
+                if kl_price is None:
+                    continue
+                quoted_cost = pm_price + kl_price
+                fee = pm_price * poly_fee_rate + kl_price * kalshi_fee_rate
+                fee_inclusive_cost = quoted_cost + fee
+                if 0.0 < fee_inclusive_cost < 1.0:
+                    priced_strategies.append((fee_inclusive_cost, quoted_cost, strategy))
+            if not priced_strategies:
                 continue
 
-            # Honest two-leg cost calculation using actual YES & NO quotes
-            leg_pm_yes_kl_no = pm.yes_price + km.no_price
-            leg_kl_yes_pm_no = km.yes_price + pm.no_price
-            if leg_pm_yes_kl_no <= leg_kl_yes_pm_no:
-                total_cost = leg_pm_yes_kl_no
-                strategy = "BUY PM YES + KL NO"
-            else:
-                total_cost = leg_kl_yes_pm_no
-                strategy = "BUY KL YES + PM NO"
-
-            if not math.isfinite(total_cost) or total_cost <= 0.0 or total_cost >= 1.0:
+            fee_inclusive_cost, total_cost, strategy = min(priced_strategies, key=lambda leg: leg[0])
+            gross_profit_pct = (1.0 - total_cost) / total_cost * 100.0
+            net_profit_pct = (1.0 - fee_inclusive_cost) / fee_inclusive_cost * 100.0
+            if not math.isfinite(gross_profit_pct) or not math.isfinite(net_profit_pct):
                 continue
-
-            gross_profit = 1.0 - total_cost
-            gross_profit_pct = (gross_profit / total_cost) * 100.0
-            # Conservative fee estimate on winning payout/edge
-            est_fee = (max(0.0, poly_fee_pct) + max(0.0, kalshi_fee_pct)) / 200.0 * gross_profit
-            net_profit_pct = ((gross_profit - est_fee) / total_cost) * 100.0
 
             seen_pairs.add(pair_key)
             opportunities.append(ArbOpportunity(
@@ -425,8 +447,8 @@ def find_arb_opportunities(
                 poly_slug=sanitize_text(pm.event_slug, max_len=120),
                 kalshi_ticker=sanitize_text(km.event_slug, max_len=80),
                 strategy=strategy,
-                poly_yes=round(pm.yes_price, 4),
-                kalshi_yes=round(km.yes_price, 4),
+                poly_yes=round(pm_yes, 4),
+                kalshi_yes=round(kl_yes, 4) if kl_yes is not None else None,
                 spread_pct=round(spread, 2),
                 cost_per_unit=round(total_cost, 4),
                 implied_profit_pct=round(gross_profit_pct, 2),
@@ -499,10 +521,11 @@ def print_table(opportunities: list[ArbOpportunity]) -> None:
     print("-" * len(col))
 
     for opp in opportunities[:20]:
+        kalshi_yes = f"{opp.kalshi_yes:.3f}" if opp.kalshi_yes is not None else "N/A"
         print(
             f"{opp.event_title[:46]:<46} "
             f"{opp.poly_yes:>7.3f} "
-            f"{opp.kalshi_yes:>7.3f} "
+            f"{kalshi_yes:>7} "
             f"{opp.spread_pct:>6.1f}% "
             f"{opp.net_profit_pct:>6.1f}% "
             f"{opp.cost_per_unit:>7.3f} "

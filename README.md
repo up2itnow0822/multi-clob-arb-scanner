@@ -31,7 +31,9 @@ Scans for **pricing divergences** between prediction market platforms on the sam
 **The spread math (illustrative theoretical example before fees/slippage):**
 - Suppose Polymarket quotes YES at 55¢ / NO at 45¢ and Kalshi quotes YES at 45¢ / NO at 55¢ on the same event.
 - Combined two-leg theoretical cost (Kalshi YES 45¢ + Polymarket NO 45¢) = 90¢ before platform fees, slippage, liquidity depth, and settlement timing risk.
-- `arb_scanner.py` uses actual `yes_price + no_price` two-leg quotes plus configurable taker fees and enforces a **strictly read-only HTTP guard** (non-`GET`/`HEAD` requests are refused in code).
+- The scanner estimates taker fees by applying `poly_fee_pct` and `kalshi_fee_pct` to the respective leg prices. It reports net return as profit divided by the combined cost including estimated fees and only emits positive modeled returns.
+- Kalshi discovery follows open-market pages until it reaches the configured match limit or runs out of pages. An unavailable ask rules out the strategy that needs it. The spread compares the YES prices when both are available and the NO prices otherwise. An unavailable Kalshi YES ask appears as `null` in JSON.
+- The scanner enforces a **strictly read-only HTTP guard** and allows only `GET` and `HEAD` requests.
 
 ```
 MULTI-CLOB ARB SCANNER  |  Polymarket + Kalshi  |  v1.0.0
@@ -147,7 +149,7 @@ or a manual mapping table would all increase accuracy.
 This scanner identifies **theoretical** arbitrage opportunities. Real execution requires:
 
 - **Speed:** Both sides must be placed simultaneously before prices move
-- **Fees:** Polymarket charges ~2% taker fee; Kalshi ~7% (varies by market)
+- **Fees** vary by venue and market. The configured percentages are estimates.
 - **Liquidity:** Quoted prices may not be available at the size you want
 - **Transfer friction:** Cross-platform deposits/withdrawals take time (and may close the window)
 - **Matching accuracy:** The keyword heuristic may false-match unrelated events

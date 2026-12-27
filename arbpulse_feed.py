@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 from typing import Any, Iterable
 
 DISCLAIMER = (
@@ -71,10 +72,20 @@ def format_webhook_payload(
 ) -> dict[str, Any]:
     """Build a strictly read-only JSON payload suitable for Discord/Telegram/Slack webhooks."""
     filtered: list[dict[str, Any]] = []
+    payload = {
+        "service": "arbpulse",
+        "mode": "read-only-informational",
+        "disclaimer": DISCLAIMER,
+        "count": 0,
+        "opportunities": filtered,
+    }
+    if max_items <= 0:
+        return payload
+
     for opp in opportunities:
         row = _feed_row(opp, default_event="Unknown")
         net = float(row["net_spread_pct"] or 0.0)
-        if net < min_net_spread_pct:
+        if not math.isfinite(net) or net < min_net_spread_pct:
             continue
         filtered.append(
             {
@@ -88,10 +99,5 @@ def format_webhook_payload(
         if len(filtered) >= max_items:
             break
 
-    return {
-        "service": "arbpulse",
-        "mode": "read-only-informational",
-        "disclaimer": DISCLAIMER,
-        "count": len(filtered),
-        "opportunities": filtered,
-    }
+    payload["count"] = len(filtered)
+    return payload

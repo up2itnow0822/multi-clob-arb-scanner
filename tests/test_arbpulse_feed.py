@@ -38,6 +38,28 @@ def test_webhook_payload_filters_and_includes_disclaimer():
     assert payload["opportunities"][0]["event"] == "High spread"
 
 
+@pytest.mark.parametrize("max_items", [0, -1])
+def test_webhook_nonpositive_limit_does_not_consume_opportunities(max_items):
+    def opportunities():
+        pytest.fail("No opportunities should be read for a nonpositive limit")
+        yield
+
+    payload = format_webhook_payload(opportunities(), max_items=max_items)
+    assert payload["count"] == 0
+    assert payload["opportunities"] == []
+
+
+@pytest.mark.parametrize("net", [float("nan"), float("inf"), float("-inf")])
+def test_webhook_skips_nonfinite_net_spreads_before_counting_toward_limit(net):
+    payload = format_webhook_payload([
+        {"event": "Nonfinite spread", "net_spread_pct": net},
+        {"event": "First eligible spread", "net_spread_pct": 2.0},
+        {"event": "Above item limit", "net_spread_pct": 3.0},
+    ], max_items=1)
+    assert payload["count"] == 1
+    assert [row["event"] for row in payload["opportunities"]] == ["First eligible spread"]
+
+
 def test_scanner_opportunities_flow_into_csv_and_webhook():
     title = "Bitcoin above 100k in December?"
     poly = MarketPrice("polymarket", "btc-dec", title, 0.40, 0.62, 5000.0)
@@ -50,7 +72,7 @@ def test_scanner_opportunities_flow_into_csv_and_webhook():
         "pm_yes": "0.4",
         "kl_yes": "0.55",
         "gross_spread_pct": "15.0",
-        "net_spread_pct": "13.36",
+        "net_spread_pct": "11.41",  # (1 - (0.88 + 0.0176)) / 0.8976 * 100
         "two_leg_cost": "0.88",
         "strategy": "BUY PM YES + KL NO",
     }
@@ -59,16 +81,16 @@ def test_scanner_opportunities_flow_into_csv_and_webhook():
         exported = format_opportunities_csv([item])
         assert list(csv.DictReader(io.StringIO(exported, newline=""))) == [expected_csv]
 
-        payload = format_webhook_payload([item], min_net_spread_pct=13.0)
+        payload = format_webhook_payload([item], min_net_spread_pct=11.0)
         assert payload["count"] == 1
         assert payload["opportunities"] == [{
             "event": title,
             "pm_yes": 0.4,
             "kl_yes": 0.55,
-            "net_spread_pct": 13.36,
+            "net_spread_pct": 11.41,
             "two_leg_cost": 0.88,
         }]
-        assert format_webhook_payload([item], min_net_spread_pct=14.0)["count"] == 0
+        assert format_webhook_payload([item], min_net_spread_pct=12.0)["count"] == 0
 
 
 @pytest.mark.parametrize("title", [

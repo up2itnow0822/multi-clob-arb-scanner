@@ -23,6 +23,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import arb_scanner as scanner  # noqa: E402
 
@@ -117,6 +119,99 @@ class TestMultiClobRedTeam(unittest.TestCase):
             parsed = json.loads(buf.getvalue())
             self.assertEqual(len(parsed), 1)  # deduplicated across both keywords!
             self.assertEqual(parsed[0]["kalshi_ticker"], "KXBTC-100K")
+
+
+def _kalshi_page(markets, cursor=""):
+    response = MagicMock()
+    response.json.return_value = {"markets": markets, "cursor": cursor}
+    return response
+
+
+def _kalshi_market(ticker, title="Bitcoin above 100k December", **quotes):
+    return {"ticker": ticker, "title": title, **quotes}
+
+
+@pytest.mark.parametrize("quotes, expected", [
+    ({"yes_ask": 1, "no_ask": "99"}, (0.01, 0.99)),
+    ({"yes_ask_dollars": "0.0125", "yes_ask": 50, "no_ask_dollars": "0.9875"}, (0.0125, 0.9875)),
+    ({"yes_ask": "1", "no_ask_dollars": "0.9900"}, (0.01, 0.99)),
+    ({"yes_ask_dollars": "1.00", "no_ask": 1}, (None, 0.01)),
+])
+def test_kalshi_uses_units_declared_by_ask_field(quotes, expected):
+    client = scanner.KalshiClient()
+    with patch.object(client.session, "get", return_value=_kalshi_page([_kalshi_market("K1", **quotes)])):
+        [market] = client.fetch_markets("bitcoin")
+    assert (market.yes_price, market.no_price) == expected
+
+
+def test_kalshi_paginates_to_match_limit():
+    client = scanner.KalshiClient()
+    pages = [
+        _kalshi_page([_kalshi_market("ETH", "Ethereum by December", yes_ask=30, no_ask=70)], "page-2"),
+        _kalshi_page([_kalshi_market("BTC1", yes_ask=30, no_ask=70)], "page-3"),
+        _kalshi_page([_kalshi_market("BTC2", yes_ask=40, no_ask=60)], "unused"),
+    ]
+    with patch.object(client.session, "get", side_effect=pages) as get:
+        markets = client.fetch_markets("bitcoin", limit=2)
+    assert [market.event_slug for market in markets] == ["BTC1", "BTC2"]
+    assert [call.kwargs["params"].get("cursor") for call in get.call_args_list] == [None, "page-2", "page-3"]
+    assert all(call.kwargs["params"]["status"] == "open" for call in get.call_args_list)
+
+
+@pytest.mark.parametrize("last_cursor", ["", "page-2"])
+def test_kalshi_pagination_stops_at_exhaustion_or_repeated_cursor(last_cursor):
+    client = scanner.KalshiClient()
+    pages = [
+        _kalshi_page([_kalshi_market("BTC", yes_ask=25, no_ask=75)], "page-2"),
+        _kalshi_page([], last_cursor),
+    ]
+    with patch.object(client.session, "get", side_effect=pages) as get:
+        markets = client.fetch_markets("bitcoin", limit=3)
+    assert [market.event_slug for market in markets] == ["BTC"]
+    assert get.call_count == 2
+
+
+@pytest.mark.parametrize("no_quote", [{}, {"no_ask": 0}, {"no_ask_dollars": "0.0000", "no_ask": 30}])
+def test_kalshi_missing_no_ask_cannot_be_purchased_at_its_bid(no_quote):
+    client = scanner.KalshiClient()
+    page = _kalshi_page([_kalshi_market("BTC", yes_ask=60, no_bid=30, **no_quote)])
+    with patch.object(client.session, "get", return_value=page):
+        [market] = client.fetch_markets("bitcoin")
+    assert market.no_price is None
+    poly = scanner.MarketPrice("polymarket", "btc", market.event_title, 0.40, 0.65, 0)
+    assert scanner.find_arb_opportunities([poly], [market]) == []
+
+
+def test_scanner_uses_available_no_ask_when_kalshi_yes_is_missing(capsys):
+    title = "Bitcoin above 100k December"
+    poly = scanner.MarketPrice("polymarket", "btc", title, 0.40, 0.65, 0)
+    kalshi = scanner.MarketPrice("kalshi", "BTC", title, None, 0.50, 0)
+    [opp] = scanner.find_arb_opportunities([poly], [kalshi])
+    assert opp.strategy == "BUY PM YES + KL NO"
+    assert opp.kalshi_yes is None
+    assert opp.spread_pct == 15.0
+    scanner.print_table([opp])
+    assert "N/A" in capsys.readouterr().out
+    scanner.print_json([opp])
+    assert json.loads(capsys.readouterr().out)[0]["kalshi_yes"] is None
+
+
+def test_scanner_excludes_positive_gross_spread_when_fees_exceed_it():
+    title = "Bitcoin above 100k December"
+    poly = scanner.MarketPrice("polymarket", "btc", title, 0.49, 0.52, 0)
+    kalshi = scanner.MarketPrice("kalshi", "BTC", title, 0.53, 0.50, 0)
+    assert len(scanner.find_arb_opportunities([poly], [kalshi], poly_fee_pct=0, kalshi_fee_pct=0)) == 1
+    assert scanner.find_arb_opportunities([poly], [kalshi], poly_fee_pct=2, kalshi_fee_pct=2) == []
+
+
+def test_scanner_prefers_lower_fee_inclusive_cost_with_asymmetric_rates():
+    title = "Bitcoin above 100k December"
+    poly = scanner.MarketPrice("polymarket", "btc", title, 0.65, 0.20, 0)
+    kalshi = scanner.MarketPrice("kalshi", "BTC", title, 0.70, 0.24, 0)
+    [opp] = scanner.find_arb_opportunities([poly], [kalshi], poly_fee_pct=10, kalshi_fee_pct=0)
+    assert opp.strategy == "BUY KL YES + PM NO"
+    assert opp.cost_per_unit == 0.90
+    assert opp.net_profit_pct == 8.70  # (1 - (0.70 + 0.20 + 0.02)) / 0.92
 
 
 if __name__ == "__main__":
