@@ -1,5 +1,5 @@
 """
-Multi-CLOB Arbitrage Scanner (Hardened v1.1.0)
+Multi-CLOB Arbitrage Scanner (Hardened v1.1.1)
 ==============================================
 Strictly read-only pricing divergence scanner between Polymarket and Kalshi
 prediction markets.
@@ -560,7 +560,7 @@ def run_scan(config: dict[str, Any], quiet: bool = False) -> list[ArbOpportunity
     log = (lambda msg: None) if quiet else (lambda msg: print(msg, file=sys.stderr))
 
     log("=" * 72)
-    log("  MULTI-CLOB ARB SCANNER  |  Polymarket + Kalshi  |  v1.1.0 (Read-Only)")
+    log("  MULTI-CLOB ARB SCANNER  |  Polymarket + Kalshi  |  v1.1.1 (Read-Only)")
     log("  github.com/up2itnow0822/multi-clob-arb-scanner")
     log("=" * 72)
 
