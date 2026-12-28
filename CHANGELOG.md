@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.1] - Unreleased
+
+### Fixed
+- Paginate Kalshi market discovery and interpret ask prices using the units declared by each quote field. Use available asks and skip combinations with a missing ask.
+- Rank two-leg opportunities by fee-inclusive cost and exclude spreads whose estimated fees consume the gross spread.
+- Neutralize spreadsheet formulas in CSV text cells and preserve embedded carriage returns. Skip non-finite webhook spreads and honor the requested result limit.
+
+### Verification
+- Run the full pytest suite in CI. This entry covers the fixes merged in PR #2 (`ecce1b0`).
+
 ## [1.1.0] - 2026-12-08
 
 ### Added
